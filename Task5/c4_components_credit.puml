@@ -1,0 +1,105 @@
+@startuml c4_components_credit
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+
+LAYOUT_WITH_LEGEND()
+
+title C4 Level 3 — Диаграмма компонентов\n«Сервис кредитных заявок» и смежные системы
+
+' ===== ВНЕШНИЕ УЧАСТНИКИ =====
+Person(client_new,   "Новый клиент",     "Заявка с сайта")
+Person(client_exist, "Существующий\nклиент", "Заявка из ИБ")
+Person(frontoffice,  "Фронт-офис",       "Работа с заявкой в АБС")
+Person(backoffice,   "Бэк-офис\n(кредиты)", "Кредитный конвейер")
+
+' ===== САЙТ (упрощённо) =====
+System_Boundary(web_b, "Сайт банка") {
+    Component(web_ui,     "UI: Кредиты",         "Web Frontend",    "Список кредитов, форма заявки.\nОтображение предварительного решения.")
+    Component(web_api,    "Backend сайта",        "REST API",        "Принимает данные заявки.\nПередаёт в Credit API.")
+}
+
+' ===== ИНТЕРНЕТ-БАНК (упрощённо) =====
+System_Boundary(ib_b, "Интернет-банк") {
+    Component(ib_ui,      "UI: Кредиты / Предодобренное",  "SPA",      "Список кредитов.\nБлок предодобренного предложения.\nФорма заявки.")
+    Component(ib_api_gw,  "IB API Gateway",                "REST",     "Маршрутизация запросов.\nПроверка сессии клиента.")
+    Component(ib_sms_mod, "СМС-модуль",                    "Internal", "OTP-подтверждение заявки.\n(уже реализован для депозитов)")
+}
+
+' ===== СЕРВИС КРЕДИТНЫХ ЗАЯВОК (детализируем) =====
+System_Boundary(svc_b, "Сервис кредитных заявок (новый)") {
+    Component(credit_api,      "Credit API",              "REST Controller",       "Единая точка приёма заявок\nиз сайта и интернет-банка.\nВозвращает application_id.\nОтдаёт предодобренные предложения в ИБ.")
+    Component(app_db,          "БД заявок",               "MS SQL / Oracle",       "Хранит все заявки, статусы,\napplication_id, тип заявки\n(стандартная / предодобренная).")
+    Component(scoring_client,  "Scoring Client",          "HTTP Client",           "Вызывает API системы скоринга\nдля заявок с сайта (при паспортных данных).\nВозвращает предварительное решение.")
+    Component(abs_worker,      "АБС Воркер",              "Background Service",    "Асинхронно передаёт\nстандартные заявки в АБС.\nПолучает application_id из АБС.")
+    Component(conv_client,     "Конвейер Client",         "HTTP Client",           "Передаёт предодобренные заявки\nнапрямую в Кредитный конвейер\n(приоритетный API).\nЗапрашивает предодобренные предложения.")
+    Component(status_worker,   "Status Worker",           "Background Service\n(polling / callback)", "Отслеживает изменения\nстатуса заявок в Кредитном конвейере.\nОбновляет БД заявок.\nТриггерит СМС-уведомление.")
+    Component(sms_sender,      "СМС Sender",              "Internal Component",    "Отправляет уведомления клиентам\nо статусе заявки через СМС-шлюз.\nСобытия: решение, зачисление.")
+}
+
+' ===== АБС (значимые компоненты) =====
+System_Boundary(abs_b, "АБС") {
+    Component(abs_credit_api,  "API кредитных заявок",   "REST / SOAP",    "Принимает стандартные заявки\nот АБС Воркера.\nПередаёт application_id.\nUIдля поиска заявки по application_id.")
+    Component(abs_db,          "БД АБС",                  "Oracle DB",      "Хранит заявки, счета, историю.\n⚠ Только вертикальное масштабирование.\nДанные в скоринг — пакетно раз в сутки.")
+    Component(abs_batch,       "Пакетная интеграция\nАБС → Конвейер", "Batch Job (1/сутки)", "Передаёт стандартные заявки\nв Кредитный конвейер.\n⚠ Ускорить невозможно.")
+    Component(abs_ui_front,    "UI АБС (фронт-офис)",    "Thin Client",    "Менеджер ищет заявку\nпо application_id или данным клиента.\nПродолжает работу с существующей заявкой.")
+}
+
+' ===== КРЕДИТНЫЙ КОНВЕЙЕР =====
+System_Boundary(conv_b, "Кредитный конвейер") {
+    Component(conv_priority_api, "Priority API",           "REST API",      "Принимает предодобренные заявки\nнапрямую из Сервиса кредитных заявок.\nОбеспечивает обработку в тот же день.")
+    Component(conv_preapproved,  "Предодобренные\nпредложения",  "Storage",  "Хранит рассчитанные заранее\nпредложения по клиентам (сумма, ставка).\nОтдаёт в Конвейер Client по запросу.")
+    Component(conv_scoring,      "Скоринг-процессор",      "Workflow",      "Запускает скоринг при обработке заявки.\nДля предодобренных — упрощённая процедура.\nВызывает Систему скоринга через API.")
+    Component(conv_callback,     "Callback / Status API",  "REST / Event",  "Уведомляет Сервис кредитных заявок\nоб изменении статуса заявки.")
+}
+
+' ===== ВНЕШНИЕ СИСТЕМЫ =====
+System_Ext(scoring_sys, "Система кредитного скоринга", "Вызывается по API только при\nобработке заявки. Не нагружать фоном.")
+System_Ext(bki,         "БКИ",                         "Онлайн-запрос в момент скоринга\nдля нового клиента с сайта.")
+System_Ext(sms_gw,      "СМС-шлюз",                    "Внешний провайдер SMS.")
+
+' ===== СВЯЗИ: пользователи =====
+Rel(client_new,   web_ui,          "Заполняет форму,\nвидит предварительное решение", "HTTPS")
+Rel(client_exist, ib_ui,           "Видит предодобренное\nпредложение, подаёт заявку", "HTTPS")
+Rel(frontoffice,  abs_ui_front,    "Находит/создаёт заявку\nпо application_id", "UI")
+Rel(backoffice,   conv_scoring,    "Принимает решение\nпо заявке", "UI Конвейера")
+
+' ===== СВЯЗИ: сайт =====
+Rel(web_ui,       web_api,         "Данные заявки",          "Internal")
+Rel(web_api,      credit_api,      "POST /applications\n(тип: site_new)",  "HTTPS REST")
+
+' ===== СВЯЗИ: интернет-банк =====
+Rel(ib_ui,        ib_api_gw,       "Запрос предложения /\nподача заявки",   "Internal")
+Rel(ib_api_gw,    ib_sms_mod,      "Проверка OTP-кода",       "Internal")
+Rel(ib_api_gw,    credit_api,      "GET /preapproved\nPOST /applications\n(тип: ib_preapproved / ib_standard)", "REST")
+
+' ===== СВЯЗИ: Credit API → внутренние компоненты =====
+Rel(credit_api,   app_db,          "Создаёт заявку,\nчитает статус",        "SQL")
+Rel(credit_api,   scoring_client,  "Запрос скоринга\n(только сайт + паспорт)", "Internal")
+Rel(credit_api,   conv_client,     "Запрос предодобренных\nпредложений для ИБ", "Internal")
+
+' ===== СВЯЗИ: воркеры =====
+Rel(abs_worker,   app_db,          "Читает новые стандартные\nзаявки",        "SQL")
+Rel(abs_worker,   abs_credit_api,  "Передаёт стандартную\nзаявку в АБС",      "REST/SOAP")
+Rel(conv_client,  conv_priority_api,"Передаёт предодобренную\nзаявку напрямую","REST")
+Rel(conv_client,  conv_preapproved, "Читает предодобренные\nпредложения",      "REST")
+Rel(status_worker, conv_callback,  "Polling статуса /\nприём callback",        "REST")
+Rel(status_worker, app_db,         "Обновляет статус заявки",  "SQL")
+Rel(status_worker, sms_sender,     "Триггер СМС при изменении\nстатуса",       "Internal")
+Rel(sms_sender,   sms_gw,          "Отправка СМС клиенту",     "API")
+
+' ===== СВЯЗИ: scoring client =====
+Rel(scoring_client, scoring_sys,   "Запрос скоринга\n(API, в реальном времени)", "REST")
+Rel(scoring_sys,  bki,             "Данные кредитной истории\n(онлайн)",          "REST API")
+
+' ===== СВЯЗИ: АБС внутренние =====
+Rel(abs_credit_api, abs_db,        "Сохраняет заявку",          "JDBC")
+Rel(abs_batch,    abs_db,          "Читает новые заявки\n(раз в сутки)",          "JDBC")
+Rel(abs_batch,    conv_priority_api,"Передаёт стандартные\nзаявки (batch)",       "DB / API")
+
+' ===== СВЯЗИ: конвейер =====
+Rel(conv_scoring, scoring_sys,     "Вызов скоринга при\nобработке заявки",        "REST API")
+
+' ===== СВЯЗИ: уведомления → клиенты =====
+Rel(sms_gw,  client_new,           "СМС: предв. решение,\nприглашение в отделение", "SMS")
+Rel(sms_gw,  client_exist,         "СМС: OTP-код,\nстатус заявки",                  "SMS")
+
+@enduml
