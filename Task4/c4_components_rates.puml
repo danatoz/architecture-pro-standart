@@ -1,0 +1,57 @@
+@startuml c4_components_rates
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+
+LAYOUT_WITH_LEGEND()
+
+title C4 Level 3 — Диаграмма компонентов\n«Сервис интеграции депозитов» и смежные системы
+
+' === Внешние участники ===
+Person(backoffice, "Менеджер бэк-офиса", "Обновляет ставки в АБС")
+Person(cc_op,      "Оператор кол-центра", "Видит ставки в системе кол-центра")
+Person(partner_op, "Оператор партнёрского\nкол-центра", "Видит ставки из файла")
+
+' === АБС (только значимые компоненты) ===
+System_Boundary(abs_bound, "АБС") {
+    Component(abs_rates_api, "Rates API АБС",   "REST endpoint", "Отдаёт актуальный\nсписок ставок по депозитам.\nДоступен только во внутренней сети.")
+    Component(abs_db,        "БД АБС",           "Oracle DB",     "Хранит ставки по депозитам.\n⚠ Только вертикальное масштабирование.\nЗапросы — только в непиковое время.")
+    Component(abs_ui,        "UI АБС",           "Web UI",        "Интерфейс бэк-офиса\nдля управления ставками.")
+}
+
+' === Сервис интеграции депозитов ===
+System_Boundary(int_bound, "Сервис интеграции депозитов") {
+    Component(rates_fetcher, "Rates Fetcher",    "Scheduled Job\n(cron, ночью / утром)", "Периодически запрашивает\nставки из АБС.\nСохраняет в локальный кеш.\nНе нагружает АБС в пиковые часы.")
+    Component(rates_cache,   "Кеш ставок",       "In-Memory / MS SQL",                  "Хранит последний актуальный\nсписок ставок.\nИсточник для всех потребителей.")
+    Component(rates_api,     "Rates REST API",   "REST Controller",                      "Отдаёт ставки по запросу\nсистемы кол-центра.\nStateless, горизонтально масштабируем.")
+    Component(file_exporter, "File Exporter",    "Scheduled Job\n(cron, ежедневно утром)","Формирует файл CSV/XLSX\nс актуальными ставками.\nПубликует на SFTP-сервере.")
+}
+
+' === SFTP-сервер ===
+System_Boundary(sftp_bound, "SFTP-сервер банка") {
+    Component(sftp_storage,  "Хранилище файлов", "SFTP / SSH",   "Директория с файлами ставок.\nДоступ: банк — запись,\nпартнёр — только чтение.")
+}
+
+' === Система кол-центра (внутренний) ===
+System_Boundary(cc_bound, "Система кол-центра (подрядчик)") {
+    Component(cc_rates_client, "Rates Client",  "HTTP Client / Cron", "Периодически опрашивает\nRates API (pull, TTL ≤ 1 ч).\nКеширует ставки локально.")
+    Component(cc_ui_rates,     "UI: Ставки",    "Web UI Component",   "Отображает список ставок\nоператору в рабочем интерфейсе.\nПоказывает время последнего обновления.")
+}
+
+' === Система партнёрского кол-центра (внешняя) ===
+System_Ext(partner_sys, "Система партнёрского кол-центра", "Внешняя система.\nЗабирает файл, показывает операторам.")
+
+' === СВЯЗИ ===
+Rel(backoffice,       abs_ui,            "Обновляет ставки",                "UI")
+Rel(abs_ui,           abs_db,            "Сохраняет изменения ставок",      "Oracle JDBC")
+Rel(rates_fetcher,    abs_rates_api,     "Запрашивает ставки\n(в непиковое время)", "REST (Internal)")
+Rel(abs_rates_api,    abs_db,            "Читает ставки",                   "Oracle JDBC")
+Rel(rates_fetcher,    rates_cache,       "Обновляет кеш ставок",            "Internal")
+Rel(rates_api,        rates_cache,       "Читает из кеша",                  "Internal")
+Rel(file_exporter,    rates_cache,       "Читает из кеша",                  "Internal")
+Rel(file_exporter,    sftp_storage,      "Публикует файл\n(CSV/XLSX ежедневно)", "SFTP write")
+Rel(cc_rates_client,  rates_api,         "Pull-запрос ставок\n(≤ 1 раза в час)", "REST HTTPS")
+Rel(cc_rates_client,  cc_ui_rates,       "Передаёт обновлённые ставки",    "Internal")
+Rel(cc_op,            cc_ui_rates,       "Видит актуальные ставки",         "UI")
+Rel(partner_sys,      sftp_storage,      "Забирает файл\n(по расписанию)",  "SFTP read (SSH)")
+Rel(partner_op,       partner_sys,       "Видит ставки из файла",           "UI")
+
+@enduml

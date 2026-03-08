@@ -1,0 +1,97 @@
+@startuml c4_containers
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+LAYOUT_WITH_LEGEND()
+
+title C4 Level 2 — Диаграмма контейнеров\nМВП «Открытие депозитов онлайн» — Банк «Стандарт»
+
+' ===== ЛЮДИ =====
+Person(client_new,    "Новый клиент",       "Подаёт заявку через сайт")
+Person(client_exist,  "Существующий клиент","Подаёт заявку через интернет-банк")
+Person(backoffice_dep,"Менеджер бэк-офиса\n(депозиты)", "Обрабатывает заявки в АБС")
+Person(backoffice_cred,"Менеджер бэк-офиса\n(кредиты)", "Управляет ставками в АБС")
+Person(cc_manager,    "Менеджер кол-центра","Обрабатывает обращения с сайта")
+Person(frontoffice,   "Сотрудник фронт-офиса","Идентифицирует клиента в отделении")
+
+' ===== САЙТ =====
+System_Boundary(website_bound, "Сайт банка") {
+    Container(web_frontend, "Web-фронтенд сайта", "HTML/CSS/JS", "Список депозитов со ставками.\nФорма заявки (ФИО, телефон).")
+    Container(web_backend,  "Backend сайта",       "REST API",    "Публикует актуальные ставки.\nПередаёт заявку в Сервис заявок.")
+}
+
+' ===== ИНТЕРНЕТ-БАНК (детализируем) =====
+System_Boundary(ib_bound, "Интернет-банк") {
+    Container(ib_frontend, "IB Frontend",    "SPA (JS-фреймворк)", "UI: список депозитов,\nперсонализированные ставки,\nформа заявки, ввод СМС-кода.")
+    Container(ib_api,      "IB API Gateway", "REST API",           "Маршрутизирует запросы.\nПроверяет сессию клиента.\nПередаёт в Deposit Service.")
+    Container(ib_sms,      "СМС-модуль",     "Internal module",    "Генерирует и проверяет\nодноразовые СМС-коды.\nРеализуется внутренней командой.")
+    Container(ib_cache,    "Кеш справочников","Redis / In-Memory",  "Хранит актуальные ставки\nи список продуктов.\nTTL ≤ 1 ч; снижает нагрузку на АБС.")
+}
+
+' ===== СЕРВИС ЗАЯВОК (новый микросервис) =====
+System_Boundary(svc_bound, "Сервис заявок на депозиты (новый)") {
+    Container(dep_api,   "Deposit API",        "REST API (Java/.NET)", "Принимает заявки из ИБ и сайта.\nВозвращает статус заявки.\nОтправляет события на обработку.")
+    Container(dep_db,    "БД заявок",           "MS SQL / Oracle",      "Хранит заявки и их статусы.\nИзолирует АБС от онлайн-нагрузки.")
+    Container(dep_worker,"Воркер интеграции",   "Background service",   "Асинхронно передаёт\nзаявки в АБС.\nОпрашивает статус из АБС.")
+    Container(rate_cache,"Кеш ставок",          "Redis / In-Memory",    "Актуальные ставки для сайта\nи интернет-банка.\nОбновляется из АБС по расписанию.")
+}
+
+' ===== АБС (детализируем) =====
+System_Boundary(abs_bound, "АБС (Автоматизированная банковская система)") {
+    Container(abs_ui,   "UI АБС",        "Thin Client / Web UI", "Рабочее место бэк-офиса\nи фронт-офиса.\nОбработка заявок, управление ставками.")
+    Container(abs_api,  "API АБС",       "Internal REST / SOAP", "Внутренний API для интеграций.\nПрием заявок из Воркера.\nВыдача ставок и статусов.")
+    Container(abs_core, "Ядро АБС",      "Core Banking",         "Бизнес-логика: открытие депозитов,\nучёт операций, управление ставками.")
+    Container(abs_db,   "БД АБС",        "Oracle DB",            "Хранит счета, депозиты,\nставки, документы.\n⚠ Масштабируется только вертикально.")
+    Container(abs_sms,  "СМС-интеграция АБС","SMS Gateway Client","Отправляет СМС о событиях:\nставка подтверждена, депозит открыт.")
+}
+
+' ===== ВНЕШНИЕ СИСТЕМЫ =====
+System_Ext(cc_system, "Система кол-центра",  "Платформа подрядчика.\nОбращения и заявки с сайта.")
+System_Ext(sms_gw,    "СМС-шлюз",            "Внешний провайдер SMS.")
+
+' ===== LB / INFRA =====
+Container(lb, "Load Balancer", "Nginx / HAProxy", "Балансировка запросов\nмежду экземплярами сервисов.\nОба ЦОД (основной + резервный).")
+
+' ===== СВЯЗИ: клиенты → системы =====
+Rel(client_new,   web_frontend, "Просматривает депозиты,\nоставляет заявку", "HTTPS")
+Rel(client_exist, ib_frontend,  "Просматривает депозиты,\nподаёт заявку, вводит СМС-код", "HTTPS")
+Rel(client_new,   frontoffice,  "Визит в отделение\n(идентификация по ФЗ-115)", "Офлайн")
+
+' ===== САЙТ =====
+Rel(web_frontend, web_backend, "REST",            "HTTPS")
+Rel(web_backend,  dep_api,     "Передаёт заявку", "HTTPS/REST")
+Rel(web_backend,  rate_cache,  "Получает актуальные ставки", "Internal")
+Rel(web_backend,  cc_system,   "Создаёт обращение\nдля кол-центра", "REST API")
+
+' ===== ИНТЕРНЕТ-БАНК =====
+Rel(ib_frontend, lb,         "Запросы через балансировщик", "HTTPS")
+Rel(lb,          ib_api,     "Маршрутизация",               "HTTP")
+Rel(ib_api,      ib_sms,     "Запрос/проверка СМС-кода",    "Internal")
+Rel(ib_api,      ib_cache,   "Получает ставки из кеша",     "Internal")
+Rel(ib_api,      dep_api,    "Передаёт заявку на депозит",  "REST")
+Rel(ib_sms,      sms_gw,     "Отправляет СМС-код клиенту",  "API")
+
+' ===== СЕРВИС ЗАЯВОК =====
+Rel(dep_api,    dep_db,     "Сохраняет / читает заявки",  "SQL")
+Rel(dep_worker, dep_db,     "Читает необработанные заявки","SQL")
+Rel(dep_worker, abs_api,    "Передаёт заявку в АБС;\nполучает статус", "REST/SOAP")
+Rel(dep_api,    rate_cache, "Получает / записывает ставки","Internal")
+Rel(rate_cache, abs_api,    "Обновляет ставки по расписанию (pull)", "REST")
+
+' ===== АБС =====
+Rel(abs_ui,    abs_core, "UI → бизнес-логика",           "Internal")
+Rel(abs_api,   abs_core, "API → бизнес-логика",           "Internal")
+Rel(abs_core,  abs_db,   "Чтение/запись данных",           "Oracle JDBC")
+Rel(abs_core,  abs_sms,  "Событие: ставка/депозит",        "Internal")
+Rel(abs_sms,   sms_gw,   "Отправка СМС клиенту",           "API")
+
+' ===== КОЛ-ЦЕНТР И ФРОНТ =====
+Rel(cc_manager,    cc_system, "Работает с обращениями", "UI")
+Rel(backoffice_dep, abs_ui,   "Обрабатывает заявки,\nподтверждает ставки", "UI АБС")
+Rel(backoffice_cred, abs_ui,  "Управляет ставками\nи кредитным риском",  "UI АБС")
+Rel(frontoffice,   abs_ui,    "Идентифицирует клиента,\nоформляет документы", "UI АБС")
+
+' ===== SMS_GW → клиенты =====
+Rel(sms_gw, client_new,   "СМС-уведомления", "SMS")
+Rel(sms_gw, client_exist, "СМС-уведомления\n(ставка, открытие депозита)", "SMS")
+
+@enduml
